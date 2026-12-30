@@ -1,0 +1,82 @@
+name: Backend CI/CD - Azure App Service
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-ci-cd.yml"
+
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-ci-cd.yml"
+
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Checkout source code
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      # 2. Setup Node.js
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      # 3. Install dependencies
+      - name: Install Backend Dependencies
+        working-directory: backend
+        run: npm ci
+
+      # 4. Run automated tests
+      - name: Run Backend Tests
+        working-directory: backend
+        run: npm run test --if-present
+
+      # 5. Build and deploy only from main branch
+      - name: Login to Docker Hub
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # 6. Build Docker image and push to Docker Hub
+      - name: Build and Push Docker Image
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-backend:${{ github.sha }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-backend:latest
+
+      # 7. Deploy Docker image to Azure App Service
+      - name: Deploy to Azure App Service
+        if: github.event_name != 'pull_request'
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: task-manager-app-backend
+          publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/task-manager-backend:${{ github.sha }}
+
+      # 8. Verify deployment
+      - name: Verify Backend Deployment
+        if: github.event_name != 'pull_request'
+        run: |
+          sleep 30
+          curl --fail --retry 5 --retry-delay 10 \
+            https://task-manager-app-backend-hahrhmgrc5anh4cp.malaysiawest-01.azurewebsites.net/health
